@@ -1,0 +1,31 @@
+body{
+    background-color: black;
+}
+div{
+    display: inline;
+}
+.profil-img{
+    border-radius: 50%;
+    width: 30px;
+    border: solid rebeccapurple;
+}
+.profil-logo{
+    width: 100px;
+}
+.header{
+    display: inline;
+}
+.titre1{
+    color: aliceblue;
+    display: inline;
+}
+.titre2{
+    color: rebeccapurple;
+    display: inline;
+}
+.header-define{
+
+}
+.items{
+
+}

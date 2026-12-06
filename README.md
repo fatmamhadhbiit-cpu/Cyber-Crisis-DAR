@@ -116,13 +116,6 @@ Avant de lancer le projet, installer :
 -   **Apache Maven**
 -   Un environnement de développement Java **IntelliJ IDEA**
 
-Vérifier les installations dans un terminal :
-
-``` bash
-java -version
-mvn -version
-```
-
 ## 6. Compilation du projet
 
 Depuis le répertoire racine du projet, exécuter :

@@ -4,6 +4,7 @@ import fr.cybercrisis.tcp.server.TCPServer;
 
 import java.io.*;
 import java.net.Socket;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -73,6 +74,13 @@ public class ClientHandler implements Runnable {
 
             output.println("Vous avez rejoint la salle " + roomCode);
 
+            // Envoyer l'historique des messages au nouveau joueur
+            List<String> history = TCPServer.getHistory(roomCode);
+
+            for (String oldMessage : history) {
+                output.println(oldMessage);
+            }
+
             broadcast(pseudo + " a rejoint la discussion.");
 
             String message;
@@ -87,7 +95,12 @@ public class ClientHandler implements Runnable {
                     String contenu = message.substring(4).trim();
 
                     if (!contenu.isEmpty()) {
-                        broadcast(pseudo + " : " + contenu);
+                        String chatMessage = pseudo + " : " + contenu;
+
+                        // Sauvegarder une seule fois côté serveur TCP
+                        TCPServer.saveMessage(roomCode, chatMessage);
+
+                        broadcast(chatMessage);
                     }
                 }
             }

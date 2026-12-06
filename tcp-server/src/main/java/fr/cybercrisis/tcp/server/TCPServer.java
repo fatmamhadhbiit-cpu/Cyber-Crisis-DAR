@@ -1,3 +1,4 @@
+
 package fr.cybercrisis.tcp.server;
 
 import fr.cybercrisis.tcp.handler.ClientHandler;
@@ -5,14 +6,42 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Set;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TCPServer {
 
     private static final int PORT = 5000;
+    private static final int MAX_HISTORY = 100;
 
     public static final ConcurrentHashMap<String, Set<ClientHandler>> rooms =
             new ConcurrentHashMap<>();
+
+    // Historique des messages de chaque salle
+    public static final ConcurrentHashMap<String, List<String>> chatHistory =
+            new ConcurrentHashMap<>();
+
+    public static synchronized void saveMessage(String roomCode, String message) {
+        List<String> history = chatHistory.computeIfAbsent(
+                roomCode, key -> new ArrayList<>());
+
+        if (history.size() >= MAX_HISTORY) {
+            history.remove(0);
+        }
+
+        history.add(message);
+    }
+
+    public static synchronized List<String> getHistory(String roomCode) {
+        List<String> history = chatHistory.get(roomCode);
+
+        if (history == null) {
+            return new ArrayList<>();
+        }
+
+        return new ArrayList<>(history);
+    }
 
     public static void main(String[] args) {
 

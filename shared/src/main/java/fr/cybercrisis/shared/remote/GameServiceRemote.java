@@ -1,0 +1,100 @@
+package fr.cybercrisis.shared.remote;
+
+// Importation des classes nécessaires pour RMI
+import java.rmi.Remote;
+import java.rmi.RemoteException;
+
+// Importation des DTO utilisés pour échanger les données
+import fr.cybercrisis.shared.model.PlayerDTO;
+import fr.cybercrisis.shared.model.RoomDTO;
+import fr.cybercrisis.shared.model.VoteDTO;
+import fr.cybercrisis.shared.model.GameStateDTO;
+import fr.cybercrisis.shared.model.GameResultDTO;
+
+/**
+ * Interface distante du jeu Cyber Crisis.
+ *
+ * Elle définit les opérations que le client peut appeler
+ * à distance sur le serveur RMI.
+ *
+ * Toutes les méthodes déclarent RemoteException,
+ * car une communication réseau peut échouer.
+ */
+public interface GameServiceRemote extends Remote {
+
+    /**
+     * Crée une nouvelle salle de jeu.
+     *
+     * @param host joueur qui crée la salle
+     * @return les informations de la salle créée
+     */
+    RoomDTO createRoom(PlayerDTO host) throws RemoteException;
+
+    /**
+     * Permet à un joueur de rejoindre une salle existante.
+     *
+     * @param roomCode code de la salle
+     * @param player joueur qui souhaite rejoindre la salle
+     * @return les informations actualisées de la salle
+     */
+    RoomDTO joinRoom(String roomCode, PlayerDTO player) throws RemoteException;
+
+    /**
+     * Récupère les informations d'une salle.
+     *
+     * @param roomCode code de la salle recherchée
+     * @return les informations de la salle
+     */
+    RoomDTO getRoomInfo(String roomCode) throws RemoteException;
+
+    /**
+     * Démarre une partie dans une salle.
+     *
+     * @param roomCode code de la salle
+     * @return l'état initial de la partie
+     */
+    GameStateDTO startGame(String roomCode) throws RemoteException;
+
+    /**
+     * Enregistre le vote d'un joueur.
+     *
+     * @param roomCode code de la salle concernée
+     * @param vote informations du vote
+     * @return le nouvel état du jeu après le vote
+     */
+    GameStateDTO submitVote(String roomCode, VoteDTO vote)throws RemoteException;
+
+    /**
+     * Récupère l'état actuel de la partie.
+     *
+     * @param roomCode code de la salle
+     * @return l'état actuel du jeu
+     */
+    GameStateDTO getGameState(String roomCode) throws RemoteException;
+
+    /**
+     * Récupère les résultats finaux de la partie.
+     *
+     * @param roomCode code de la salle
+     * @return les résultats du jeu
+     */
+    GameResultDTO getGameResults(String roomCode) throws RemoteException;
+
+    /**
+     * Permet à un joueur de quitter une salle.
+     *
+     * @param roomCode code de la salle
+     * @param playerId identifiant du joueur
+     * @return true si le joueur a quitté la salle
+     */
+    boolean leaveRoom(String roomCode, String playerId)throws RemoteException;
+
+    /**
+     * Permet à un joueur de se reconnecter après une déconnexion.
+     *
+     * @param roomCode code de la salle
+     * @param playerId identifiant du joueur
+     * @return les informations du joueur reconnecté
+     */
+    PlayerDTO reconnectPlayer(String roomCode, String playerId)throws RemoteException;
+}

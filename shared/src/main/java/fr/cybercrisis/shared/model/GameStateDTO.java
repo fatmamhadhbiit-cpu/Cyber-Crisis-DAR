@@ -9,7 +9,8 @@ import java.util.Map;
 public class GameStateDTO implements Serializable {
 
     private static final long serialVersionUID = 1L;
-
+    // Identifiant du scénario actuellement joué.
+    private String scenarioId;
     // Informations générales de la partie.
     private String roomCode;
     private int roundNumber;
@@ -90,5 +91,14 @@ public class GameStateDTO implements Serializable {
 
     public void setIndicators(Map<IndicatorType, Integer> indicators) {
         this.indicators = new EnumMap<>(indicators);
+    }
+    // Récupérer l'identifiant du scénario actuel.
+    public String getScenarioId() {
+        return scenarioId;
+    }
+
+    // Modifier l'identifiant du scénario actuel.
+    public void setScenarioId(String scenarioId) {
+        this.scenarioId = scenarioId;
     }
 }

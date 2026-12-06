@@ -10,7 +10,7 @@ import fr.cybercrisis.shared.model.RoomDTO;
 import fr.cybercrisis.shared.model.VoteDTO;
 import fr.cybercrisis.shared.model.GameStateDTO;
 import fr.cybercrisis.shared.model.GameResultDTO;
-
+import fr.cybercrisis.shared.scenario.Scenario;
 /**
  * Interface distante du jeu Cyber Crisis.
  *
@@ -29,7 +29,12 @@ public interface GameServiceRemote extends Remote {
      * @return les informations de la salle créée
      */
     RoomDTO createRoom(PlayerDTO host) throws RemoteException;
-
+    // Valider la décision commune après une égalité des meilleurs scores.
+    GameStateDTO submitTieConsultation(
+            String roomCode,
+            String playerId,
+            String selectedOption
+    ) throws RemoteException;
     /**
      * Permet à un joueur de rejoindre une salle existante.
      *
@@ -97,4 +102,6 @@ public interface GameServiceRemote extends Remote {
      * @return les informations du joueur reconnecté
      */
     PlayerDTO reconnectPlayer(String roomCode, String playerId)throws RemoteException;
+    // Récupérer les détails d'un scénario.
+    Scenario getScenario(String scenarioId) throws RemoteException;
 }

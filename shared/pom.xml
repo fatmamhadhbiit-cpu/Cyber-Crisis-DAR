@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+
+    <!-- Version du format Maven -->
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- Héritage du projet parent -->
+    <parent>
+        <groupId>fr.cybercrisis</groupId>
+        <artifactId>cyber-crisis-parent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <!-- Nom du module partagé -->
+    <artifactId>shared</artifactId>
+
+    <properties>
+        <!-- Version Java utilisée pour compiler le module -->
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+
+        <!-- Encodage des fichiers -->
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+</project>

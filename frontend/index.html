@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyber Crisis : gérez la crise, ensemble</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Exo+2:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="screen">
+  <div class="home">
+    <section>
+      <div class="lb red boot" style="--i:0"><span class="dot"></span>Alerte · Opération 0412</div>
+      <h1 class="disp title flicker">Cyber <span>Crisis</span></h1>
+      <p class="tagline boot" style="--i:2">Gestion de crise coopérative · 2 à 4 joueurs</p>
+      <nav class="menu" aria-label="Menu principal">
+        <button class="menu__item boot" style="--i:3" id="btn-create"><span>Créer une salle</span><span class="arrow" aria-hidden="true">&#9654;</span></button>
+        <form class="menu__join boot" style="--i:4" id="form-join" novalidate>
+          <label class="sr" for="join-code" style="position:absolute;left:-9999px">Code de la salle</label>
+          <input class="field" id="join-code" placeholder="Code de salle" maxlength="6" autocomplete="off" spellcheck="false">
+          <button class="btn btn--ghost btn--sm" type="submit">Rejoindre</button>
+        </form>
+        <button class="menu__item boot" style="--i:5" id="btn-help"><span class="mut">Comment jouer</span></button>
+      </nav>
+      <ul class="log" id="log" aria-live="polite"></ul>
+    </section>
+    <svg class="radar" viewBox="0 0 470 470" role="img" aria-label="Radar des menaces : phishing, fuite de données, panne serveur">
+      <defs><linearGradient id="sw" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#4C8DFF" stop-opacity="0"/><stop offset="1" stop-color="#4C8DFF" stop-opacity=".55"/></linearGradient></defs>
+      <g fill="none" stroke="#4C8DFF" stroke-opacity=".35"><circle cx="235" cy="235" r="220"/><circle cx="235" cy="235" r="160"/><circle cx="235" cy="235" r="100"/><circle cx="235" cy="235" r="40"/><path d="M235 15V455M15 235H455"/></g>
+      <g class="sweep"><path d="M235 235L235 15A220 220 0 0 1 390 80Z" fill="url(#sw)"/></g>
+      <circle class="blip" cx="330" cy="130" r="7" fill="#FF3B4E"/><circle cx="330" cy="130" r="7" fill="#FF3B4E"/>
+      <circle class="blip" style="animation-delay:.8s" cx="150" cy="310" r="6" fill="#FFB020"/><circle cx="150" cy="310" r="6" fill="#FFB020"/>
+      <circle class="blip" style="animation-delay:1.6s" cx="310" cy="330" r="5" fill="#7DB2FF"/><circle cx="310" cy="330" r="5" fill="#7DB2FF"/>
+      <text x="346" y="126">PHISHING</text><text x="166" y="314">FUITE DE DONNÉES</text><text x="326" y="334">PANNE SERVEUR</text>
+    </svg>
+  </div>
+</main>
+
+<dialog id="dlg-pseudo" aria-labelledby="dlg-title">
+  <form class="panel" id="form-pseudo" method="dialog" novalidate>
+    <div class="lb">Identification</div>
+    <h2 class="disp" id="dlg-title" style="font-size:22px;margin:8px 0 16px">Choisissez votre pseudo</h2>
+    <input class="field field--text" id="pseudo" maxlength="20" placeholder="Votre pseudo" autocomplete="off">
+    <div class="err" id="pseudo-err" role="alert"></div>
+    <div class="dlg-actions"><button type="button" class="btn btn--ghost btn--sm" id="pseudo-cancel">Annuler</button><button type="submit" class="btn btn--sm" id="pseudo-ok">Entrer</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-help" aria-labelledby="help-title">
+  <div class="panel">
+    <div class="lb">Briefing</div>
+    <h2 class="disp" id="help-title" style="font-size:22px;margin:8px 0 12px">Comment jouer</h2>
+    <p class="mut" style="margin:0 0 8px">Vous gérez ensemble une crise informatique en <b>3 rounds</b> : identification, intervention, récupération.</p>
+    <p class="mut" style="margin:0 0 8px">Chaque joueur reçoit un <b>rôle secret</b> et des informations que les autres n'ont pas. Partagez-les dans le chat.</p>
+    <p class="mut" style="margin:0">À chaque round, <b>une voix par joueur</b> : la solution la plus votée est adoptée. Gardez les trois jauges au-dessus de 30.</p>
+    <div class="dlg-actions"><button class="btn btn--sm" id="help-close">Compris</button></div>
+  </div>
+</dialog>
+<script src="js/app.js"></script><script src="js/api.js"></script><script src="js/accueil.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salle d'attente · Cyber Crisis</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Exo+2:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="screen">
+  <header class="lobby__top">
+    <div><div class="lb boot" style="--i:0">Briefing · Opération 0412</div><h1 class="disp lobby__title boot" style="--i:1">Salle d'attente</h1></div>
+    <div class="panel code boot" style="--i:2"><div class="lb">Code de la salle</div><div class="code__val" id="code" aria-live="polite">------</div><button class="copy" id="copy">Copier le code</button></div>
+  </header>
+  <section class="slots" id="slots" aria-label="Joueurs de la salle" aria-live="polite"></section>
+  <footer class="lobby__foot">
+    <span class="mut" id="info" style="font-size:14px"></span>
+    <div class="actions"><button class="btn btn--ghost" id="quit">Quitter</button><button class="btn" id="start" disabled>Lancer la mission</button></div>
+  </footer>
+</main>
+<div class="overlay" id="count" role="status" aria-live="assertive"><div><div class="lb">Mission lancée dans</div><div class="sweep-line"></div><div class="big">3</div><div class="lb small" style="margin-top:10px"></div></div></div>
+<script src="js/app.js"></script><script src="js/api.js"></script><script src="js/salle.js"></script>
+</body>
+</html>

@@ -425,6 +425,13 @@
 
     } catch (e) {
 
+      if (/introuvable|inconnu/i.test(e.message)) {
+        store.del('playerId');
+        store.del('code');
+        location.href = 'index.html';
+        return;
+      }
+
       CC.toast(e.message);
 
     } finally {

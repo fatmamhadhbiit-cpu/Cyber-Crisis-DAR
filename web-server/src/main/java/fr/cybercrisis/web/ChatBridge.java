@@ -25,14 +25,23 @@ final class ChatBridge {
     private static final Pattern PSEUDO = Pattern.compile("[\\p{L}0-9_\\- ]{2,20}");
     private static final int MAX_MESSAGE = 300;
 
+    /** Liens avec le serveur de jeu (RMI), fournis par le serveur Web. */
+    interface Hooks {
+        boolean isMember(String room, String pseudo) throws Exception;
+
+        void onChat(String room, String pseudo);
+    }
+
     private final WebSocketConnection ws;
     private final String tcpHost;
     private final int tcpPort;
+    private final Hooks hooks;
 
-    ChatBridge(WebSocketConnection ws, String tcpHost, int tcpPort) {
+    ChatBridge(WebSocketConnection ws, String tcpHost, int tcpPort, Hooks hooks) {
         this.ws = ws;
         this.tcpHost = tcpHost;
         this.tcpPort = tcpPort;
+        this.hooks = hooks;
     }
 
     void run() throws IOException {
@@ -45,7 +54,12 @@ final class ChatBridge {
         String pseudo = String.valueOf(join.get("senderPseudo")).trim();
         if (!ROOM.matcher(room).matches()) { fail("Code de salle invalide"); return; }
         if (!PSEUDO.matcher(pseudo).matches() || pseudo.equalsIgnoreCase("erreur")) { fail("Pseudo invalide"); return; }
-        if (!isMember(room, pseudo)) { fail("Vous ne faites pas partie de cette salle"); return; }
+        try {
+            if (!hooks.isMember(room, pseudo)) { fail("Vous ne faites pas partie de cette salle"); return; }
+        } catch (Exception e) {
+            fail("Salle introuvable ou serveur de jeu indisponible");
+            return;
+        }
 
         Socket tcp = new Socket();
         try {
@@ -85,21 +99,16 @@ final class ChatBridge {
                 if ("LEAVE_CHAT".equals(type)) { break; }
                 if ("CHAT_MESSAGE".equals(type)) {
                     String content = sanitize(m.get("content"));
-                    if (!content.isEmpty()) { toTcp.println("MSG|" + content); }
+                    if (!content.isEmpty()) {
+                        toTcp.println("MSG|" + content);
+                        hooks.onChat(room, pseudo);
+                    }
                 }
             }
             toTcp.println("MSG|/quit");
         } finally {
             ws.close(1000);
         }
-    }
-
-    /**
-     * Point d'extension : vérifier auprès du serveur RMI que ce joueur est bien dans cette salle.
-     * Pour l'instant on vérifie seulement le format. A brancher sur RMI (Aya) ensuite.
-     */
-    private boolean isMember(String room, String pseudo) {
-        return true;
     }
 
     /** Un message ne doit jamais contenir de saut de ligne : sinon il pourrait injecter des commandes TCP. */

@@ -2,17 +2,10 @@
 
 HTML, CSS et JavaScript pur, sans bibliothèque. Polices : Orbitron + Exo 2 (Google Fonts).
 
-## Lancer en mode démo (sans backend)
+## Lancer
 
-Ouvrir un terminal dans ce dossier :
-
-    python -m http.server 8000
-
-Puis ouvrir http://localhost:8000 . Ajouter `?fast` à l'URL pour accélérer les animations pendant les tests
-(`http://localhost:8000/index.html?fast`).
-
-En mode démo, un serveur simulé (`js/mock-server.js`) joue le rôle du serveur RMI, et deux joueurs simulés
-(Fatma, Sarra) discutent et votent. Parcours : accueil, salle d'attente, 3 rounds avec votes, résultats.
+Le frontend est servi par le serveur Web Java (voir le README à la racine) : ouvrir http://localhost:8080 .
+Ajouter `?fast` à l'URL accélère les animations pendant les tests (`http://localhost:8080/index.html?fast`).
 
 ## Pages
 
@@ -24,14 +17,9 @@ En mode démo, un serveur simulé (`js/mock-server.js`) joue le rôle du serveur
 | `resultats.html` | Résultats et bilan pédagogique | `js/resultats.js` |
 
 Fichiers communs : `css/style.css` (design system et animations), `js/app.js` (utilitaires),
-`js/api.js` (accès serveur), `js/chat.js` (chat), `js/mock-server.js` (démo uniquement).
+`js/api.js` (accès serveur), `js/chat.js` (chat).
 
-## Passer au vrai serveur (Sprint 2)
-
-1. Dans `js/api.js`, mettre `const MOCK = false;`
-2. Retirer la balise `<script src="js/mock-server.js">` des 4 pages et supprimer le fichier.
-3. Servir ce dossier depuis le serveur Web Java (Tomcat) pour éviter les problèmes CORS.
-4. Faire répondre les servlets avec les formats JSON ci-dessous.
+## Routes REST (déjà branchées sur RMI)
 
 | Appel (api.js) | Route | Réponse attendue |
 |---|---|---|

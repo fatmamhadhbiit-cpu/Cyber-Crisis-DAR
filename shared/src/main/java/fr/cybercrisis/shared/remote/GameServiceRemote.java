@@ -10,6 +10,9 @@ import fr.cybercrisis.shared.model.RoomDTO;
 import fr.cybercrisis.shared.model.VoteDTO;
 import fr.cybercrisis.shared.model.GameStateDTO;
 import fr.cybercrisis.shared.model.GameResultDTO;
+import fr.cybercrisis.shared.model.CapacityResultDTO;
+import fr.cybercrisis.shared.model.FinalReportDTO;
+import fr.cybercrisis.shared.model.PlayerViewDTO;
 import fr.cybercrisis.shared.scenario.Scenario;
 /**
  * Interface distante du jeu Cyber Crisis.
@@ -104,4 +107,19 @@ public interface GameServiceRemote extends Remote {
     PlayerDTO reconnectPlayer(String roomCode, String playerId)throws RemoteException;
     // Récupérer les détails d'un scénario.
     Scenario getScenario(String scenarioId) throws RemoteException;
+
+    /**
+     * Vue de la partie pour UN joueur (rôle, infos privées, vote, indicateurs).
+     * Chaque appel sert aussi de « signe de vie » : le joueur est marqué connecté.
+     */
+    PlayerViewDTO getPlayerView(String roomCode, String playerId) throws RemoteException;
+
+    /** Utilise la capacité spéciale du rôle du joueur (une fois par round). */
+    CapacityResultDTO useCapacity(String roomCode, String playerId) throws RemoteException;
+
+    /** Note qu'un joueur a écrit dans le chat (points de participation). */
+    void recordChatMessage(String roomCode, String pseudo) throws RemoteException;
+
+    /** Résultats finaux : verdict, indicateurs, classement et bilan pédagogique. */
+    FinalReportDTO getFinalReport(String roomCode) throws RemoteException;
 }

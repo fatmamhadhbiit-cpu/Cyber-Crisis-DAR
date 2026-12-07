@@ -1,4 +1,3 @@
-
 package fr.cybercrisis.rmi.scenario;
 
 import fr.cybercrisis.shared.scenario.Scenario;
@@ -37,18 +36,21 @@ public class ScenarioManager {
                 Arrays.asList(
                         new ScenarioOption(
                                 "BLOCK_ACCOUNTS",
+                                "Bloquer les comptes suspects",
                                 "Bloquer temporairement les comptes suspects.",
                                 15, -5, -2
                         ),
 
                         new ScenarioOption(
                                 "IGNORE_EMAIL",
+                                "Ignorer le courriel",
                                 "Ignorer le courriel suspect.",
                                 -15, 0, -5
                         ),
 
                         new ScenarioOption(
                                 "INFORM_USERS",
+                                "Informer les utilisateurs",
                                 "Informer les utilisateurs et les sensibiliser.",
                                 5, 0, 10
                         )
@@ -75,18 +77,21 @@ public class ScenarioManager {
                 Arrays.asList(
                         new ScenarioOption(
                                 "ISOLATE_SYSTEMS",
+                                "Isoler les systèmes",
                                 "Isoler immédiatement les systèmes infectés.",
                                 15, -10, -2
                         ),
 
                         new ScenarioOption(
                                 "ACTIVATE_PROTECTION",
+                                "Renforcer la protection",
                                 "Renforcer la protection et analyser les systèmes.",
                                 10, 5, 5
                         ),
 
                         new ScenarioOption(
                                 "CONTINUE_ACTIVITY",
+                                "Continuer sans intervenir",
                                 "Continuer l'activité sans intervention immédiate.",
                                 -15, 5, -10
                         )
@@ -112,18 +117,21 @@ public class ScenarioManager {
                 Arrays.asList(
                         new ScenarioOption(
                                 "RESTORE_BACKUP",
+                                "Restaurer la sauvegarde",
                                 "Restaurer les données à partir d'une sauvegarde vérifiée.",
                                 5, 15, 5
                         ),
 
                         new ScenarioOption(
                                 "AUDIT_SYSTEM",
+                                "Auditer la sécurité",
                                 "Effectuer un audit de sécurité avant la reprise.",
                                 15, -5, 5
                         ),
 
                         new ScenarioOption(
                                 "INFORM_USERS",
+                                "Informer les utilisateurs",
                                 "Informer les utilisateurs sur l'incident et les mesures prises.",
                                 0, 0, 15
                         )

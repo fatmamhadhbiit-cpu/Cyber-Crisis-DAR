@@ -1,698 +1,706 @@
 package fr.cybercrisis.rmi.service;
 
+import fr.cybercrisis.rmi.scenario.RoleContent;
 import fr.cybercrisis.rmi.scenario.ScenarioManager;
+import fr.cybercrisis.shared.enums.IndicatorType;
+import fr.cybercrisis.shared.enums.PlayerRole;
+import fr.cybercrisis.shared.model.*;
+import fr.cybercrisis.shared.remote.GameServiceRemote;
 import fr.cybercrisis.shared.scenario.Scenario;
 import fr.cybercrisis.shared.scenario.ScenarioOption;
 
-import fr.cybercrisis.shared.enums.IndicatorType;
-import fr.cybercrisis.shared.model.*;
-import fr.cybercrisis.shared.remote.GameServiceRemote;
-
 import java.rmi.RemoteException;
 import java.rmi.server.UnicastRemoteObject;
+import java.security.SecureRandom;
 import java.util.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
+/**
+ * Serveur RMI : TOUTE la logique du jeu (salles, rôles, rounds, votes,
+ * scores, reconnexion, transfert de l'hôte) vit ici.
+ *
+ * Concurrence : RMI traite chaque appel dans un thread différent. Toutes les
+ * méthodes publiques sont donc synchronized : un seul thread à la fois modifie
+ * l'état (un seul vote par joueur, scores cohérents).
+ */
 public class GameServiceImpl extends UnicastRemoteObject implements GameServiceRemote {
 
-    // Stockage temporaire des salles de jeu en mémoire.
-    private final Map<String, RoomDTO> rooms = new HashMap<>();
+    private static final int MAX_PLAYERS = 4;
+    private static final int MIN_PLAYERS = 2;
+    private static final long INACTIVITY_MS = 20_000;       // sans signe de vie => déconnecté
+    private static final long ABANDONED_MS = 10 * 60_000;   // salle abandonnée => supprimée
+    private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final Pattern PSEUDO = Pattern.compile("[\\p{L}0-9_\\- ]{2,20}");
+    private static final Pattern CODE = Pattern.compile("[A-Z0-9]{6}");
+
+    private static final String VOTING = "VOTING";
+    private static final String REVOTE = "REVOTE";
+
+    /** Tout l'état d'une salle / partie. */
+    private static class Game {
+        final RoomDTO room;
+        GameStateDTO state;                                    // null avant le lancement
+        final Map<String, String> votes = new LinkedHashMap<>(); // playerId -> option
+        int attempt = 1;                                       // 1er vote ou 2e vote (égalité)
+        List<String> allowed = null;                           // options du 2e vote
+        final Map<String, List<PlayerRole>> roles = new HashMap<>();
+        final Set<String> capacityUsed = new HashSet<>();      // par round
+        final Set<String> chatted = new HashSet<>();           // par round
+        boolean protectTrust;                                  // capacité du Communicateur
+        final List<PlayerViewDTO.Outcome> outcomes = new ArrayList<>();
+        int tieSeq;
+        final Map<String, Long> lastSeen = new HashMap<>();
+        long emptySince = 0;
+
+        Game(RoomDTO room) {
+            this.room = room;
+        }
+    }
+
+    private final Map<String, Game> games = new HashMap<>();
     private final ScenarioManager scenarioManager = new ScenarioManager();
-    // Stocker les votes de chaque salle.
-    private final Map<String, List<VoteDTO>> votes = new HashMap<>();
+    private final SecureRandom random = new SecureRandom();
 
-    // Stocker l'état actuel de chaque partie.
-    private final Map<String, GameStateDTO> gameStates = new HashMap<>();
-
-    // Stocker le nombre de tentatives de vote pour chaque round.
-    private final Map<String, Integer> voteAttempts = new HashMap<>();
-
-    // Stocker les choix des joueurs pendant la consultation.
-    private final Map<String, Map<String, String>> tieConsultationVotes = new HashMap<>();
-
-    // Stocker la solution adoptée pour chaque round.
-    private final Map<String, String> adoptedOptions = new HashMap<>();
-
-    // Constructeur du service RMI.
     public GameServiceImpl() throws RemoteException {
         super();
+
+        // Vérifie régulièrement qui a disparu (onglet fermé, réseau coupé...).
+        ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "rmi-sweeper");
+            t.setDaemon(true);
+            return t;
+        });
+        sweeper.scheduleAtFixedRate(this::sweepAll, 3, 3, TimeUnit.SECONDS);
     }
 
+    // =====================================================================
+    // Salles
+    // =====================================================================
+
     @Override
-    public RoomDTO createRoom(PlayerDTO host) throws RemoteException {
+    public synchronized RoomDTO createRoom(PlayerDTO host) throws RemoteException {
 
-        // Vérifier que le joueur hôte est valide.
-        if (host == null || host.getPlayerId() == null) {
-            throw new RemoteException("Le joueur hôte est invalide.");
-        }
+        checkPlayer(host);
 
-        // Générer un code unique pour la salle.
-        String roomCode;
+        String code;
         do {
-            roomCode = UUID.randomUUID().toString()
-                    .substring(0, 6).toUpperCase();
-        } while (rooms.containsKey(roomCode));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 6; i++) {
+                sb.append(CODE_CHARS.charAt(random.nextInt(CODE_CHARS.length())));
+            }
+            code = sb.toString();
+        } while (games.containsKey(code));
 
-        // Créer la liste des joueurs et ajouter l'hôte.
+        PlayerDTO h = new PlayerDTO(host.getPlayerId(), host.getPseudo().trim(),
+                null, 0, true);
+
         List<PlayerDTO> players = new ArrayList<>();
-        players.add(host);
+        players.add(h);
 
-        // Créer la nouvelle salle.
-        RoomDTO room = new RoomDTO(
-                roomCode,
-                host.getPlayerId(),
-                players,
-                false
-        );
+        Game g = new Game(new RoomDTO(code, h.getPlayerId(), players, false));
+        g.lastSeen.put(h.getPlayerId(), now());
+        games.put(code, g);
 
-        // Enregistrer la salle dans le serveur.
-        rooms.put(roomCode, room);
-
-        // Retourner la salle créée.
-        return room;
+        return snapshot(g.room);
     }
 
     @Override
-    public RoomDTO joinRoom(String roomCode, PlayerDTO player) throws RemoteException {
+    public synchronized RoomDTO joinRoom(String roomCode, PlayerDTO player) throws RemoteException {
 
-        // Vérifier que la salle existe.
-        RoomDTO room = rooms.get(roomCode);
+        Game g = need(roomCode);
+        sweep(g);
+        checkPlayer(player);
 
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
-        }
+        RoomDTO room = g.room;
 
-        // Vérifier que le joueur est valide.
-        if (player == null || player.getPlayerId() == null) {
-            throw new RemoteException("Informations du joueur invalides.");
-        }
-
-        // Refuser les nouveaux joueurs si la partie a commencé.
         if (room.isStarted()) {
             throw new RemoteException("La partie a déjà commencé.");
         }
 
-        // Vérifier si le joueur est déjà dans la salle.
-        for (PlayerDTO existingPlayer : room.getPlayers()) {
-            if (existingPlayer.getPlayerId().equals(player.getPlayerId())) {
+        String pseudo = player.getPseudo().trim();
+
+        for (PlayerDTO p : room.getPlayers()) {
+            if (p.getPlayerId().equals(player.getPlayerId())) {
                 throw new RemoteException("Ce joueur est déjà dans la salle.");
+            }
+            if (p.getPseudo().equalsIgnoreCase(pseudo)) {
+                throw new RemoteException("Ce pseudo est déjà utilisé dans la salle.");
             }
         }
 
-        // Limiter la salle à quatre joueurs maximum.
-        if (room.getPlayers().size() >= 4) {
+        if (room.getPlayers().size() >= MAX_PLAYERS) {
             throw new RemoteException("La salle est complète (4 joueurs maximum).");
         }
 
-        // Ajouter le joueur à la salle.
-        room.getPlayers().add(player);
+        room.getPlayers().add(new PlayerDTO(player.getPlayerId(), pseudo, null, 0, true));
+        g.lastSeen.put(player.getPlayerId(), now());
 
-        return room;
+        return snapshot(room);
     }
 
     @Override
-    public RoomDTO getRoomInfo(String roomCode) throws RemoteException {
-
-        // Rechercher la salle à partir de son code.
-        RoomDTO room = rooms.get(roomCode);
-
-        // Vérifier si la salle existe.
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
-        }
-
-        // Retourner les informations de la salle.
-        return room;
+    public synchronized RoomDTO getRoomInfo(String roomCode) throws RemoteException {
+        Game g = need(roomCode);
+        sweep(g);
+        return snapshot(g.room);
     }
 
     @Override
-    public GameStateDTO startGame(String roomCode) throws RemoteException {
+    public synchronized boolean leaveRoom(String roomCode, String playerId) throws RemoteException {
 
-        // Rechercher la salle concernée.
-        RoomDTO room = rooms.get(roomCode);
+        Game g = need(roomCode);
+        PlayerDTO p = findPlayer(g, playerId);
 
-        // Vérifier que la salle existe.
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
+        if (p == null) {
+            throw new RemoteException("Joueur introuvable dans cette salle.");
         }
 
-        // Vérifier que la partie n'a pas déjà commencé.
+        dropPlayer(g, p);
+        return true;
+    }
+
+    @Override
+    public synchronized PlayerDTO reconnectPlayer(String roomCode, String playerId) throws RemoteException {
+
+        Game g = need(roomCode);
+
+        if (playerId == null || playerId.trim().isEmpty()) {
+            throw new RemoteException("Identifiant du joueur invalide.");
+        }
+
+        PlayerDTO p = findPlayer(g, playerId);
+
+        if (p == null) {
+            throw new RemoteException("Joueur introuvable dans cette salle.");
+        }
+
+        heartbeat(g, p);
+        return copy(p);
+    }
+
+    // =====================================================================
+    // Démarrage et rôles
+    // =====================================================================
+
+    @Override
+    public synchronized GameStateDTO startGame(String roomCode) throws RemoteException {
+
+        Game g = need(roomCode);
+        sweep(g);
+        RoomDTO room = g.room;
+
         if (room.isStarted()) {
             throw new RemoteException("La partie a déjà commencé.");
         }
 
-        // Vérifier qu'au moins deux joueurs sont présents.
-        if (room.getPlayers().size() < 2) {
+        if (room.getPlayers().size() < MIN_PLAYERS) {
             throw new RemoteException("Il faut au moins deux joueurs pour commencer.");
         }
 
-        // Modifier l'état de la salle.
-        room.setStarted(true);
-
-        // Initialiser le premier état de la partie.
-        GameStateDTO gameState = new GameStateDTO(
-                roomCode,
-                1,
-                "VOTING",
-                60,
-                false
-        );
-        // Récupérer le scénario du premier round.
         Scenario scenario = scenarioManager.getScenarioForRound(1);
 
         if (scenario == null) {
             throw new RemoteException("Scénario du premier round introuvable.");
         }
 
-// Enregistrer l'identifiant du scénario actuel.
-        gameState.setScenarioId(scenario.getId());
+        assignRoles(g);
+        room.setStarted(true);
 
-// Enregistrer l'état initial de la partie.
-        gameStates.put(roomCode, gameState);
+        GameStateDTO state = new GameStateDTO(roomCode, 1, VOTING, 60, false);
+        state.setScenarioId(scenario.getId());
+        g.state = state;
 
-        // Initialiser le système de vote.
-        voteAttempts.put(roomCode, 1);
-        votes.put(roomCode, new ArrayList<>());
+        resetRound(g);
 
-        // Supprimer les anciennes données de consultation et de décision.
-        tieConsultationVotes.remove(roomCode);
-        adoptedOptions.remove(roomCode);
-
-        // Retourner l'état initial du jeu.
-        return gameState;
-    }
-
-    @Override
-    public GameStateDTO submitVote(String roomCode, VoteDTO vote) throws RemoteException {
-
-        // Rechercher la salle concernée.
-        RoomDTO room = rooms.get(roomCode);
-
-        if (room == null || !room.isStarted()) {
-            throw new RemoteException("Salle introuvable ou partie non démarrée.");
+        long t = now();
+        for (PlayerDTO p : room.getPlayers()) {
+            p.setIndividualScore(0);
+            g.lastSeen.put(p.getPlayerId(), t);
         }
 
-        // Vérifier la validité du vote.
-        if (vote == null
-                || vote.getPlayerId() == null
+        return snapshot(state);
+    }
+
+    // 4 joueurs : 1 rôle chacun ; 3 joueurs : 3 rôles ; 2 joueurs : 2 rôles chacun.
+    private void assignRoles(Game g) {
+
+        List<PlayerRole> pool = new ArrayList<>(Arrays.asList(PlayerRole.values()));
+        Collections.shuffle(pool, random);
+
+        List<PlayerDTO> players = g.room.getPlayers();
+        int n = players.size();
+        g.roles.clear();
+
+        for (int i = 0; i < n; i++) {
+            List<PlayerRole> mine = new ArrayList<>();
+
+            if (n == 2) {
+                mine.add(pool.get(i * 2));
+                mine.add(pool.get(i * 2 + 1));
+            } else {
+                mine.add(pool.get(i));
+            }
+
+            g.roles.put(players.get(i).getPlayerId(), mine);
+            players.get(i).setRole(mine.get(0));
+        }
+    }
+
+    // =====================================================================
+    // Votes
+    // =====================================================================
+
+    @Override
+    public synchronized GameStateDTO submitVote(String roomCode, VoteDTO vote) throws RemoteException {
+
+        Game g = need(roomCode);
+        sweep(g);
+
+        if (!g.room.isStarted() || g.state == null) {
+            throw new RemoteException("La partie n'a pas démarré.");
+        }
+
+        if (vote == null || vote.getPlayerId() == null
                 || vote.getSelectedOption() == null
                 || vote.getSelectedOption().trim().isEmpty()) {
             throw new RemoteException("Vote invalide.");
         }
 
-        // Récupérer l'état de la partie.
-        GameStateDTO gameState = gameStates.get(roomCode);
+        GameStateDTO state = g.state;
 
-        if (gameState == null) {
-            throw new RemoteException("État de la partie introuvable.");
-        }
-
-        // Vérifier que le vote est autorisé pendant cette phase.
-        if (gameState.isGameOver()
-                || !("VOTING".equals(gameState.getCurrentPhase())
-                || "REVOTE".equals(gameState.getCurrentPhase()))) {
+        if (state.isGameOver() || !isVotingPhase(state)) {
             throw new RemoteException("Le vote n'est pas autorisé pendant cette phase.");
         }
 
-        // Vérifier la salle et le round du vote.
         if (!roomCode.equals(vote.getRoomCode())
-                || vote.getRoundNumber() != gameState.getRoundNumber()) {
+                || vote.getRoundNumber() != state.getRoundNumber()) {
             throw new RemoteException("Salle ou round incorrect.");
         }
 
-        // Vérifier que le joueur appartient à la salle.
-        room.getPlayers().stream()
-                .filter(p -> p.getPlayerId().equals(vote.getPlayerId()))
-                .findFirst()
-                .orElseThrow(() -> new RemoteException("Joueur introuvable."));
+        PlayerDTO p = findPlayer(g, vote.getPlayerId());
 
-        // Récupérer la liste des votes de la salle.
-        List<VoteDTO> roomVotes = votes.computeIfAbsent(
-                roomCode, key -> new ArrayList<>()
-        );
-
-        // Vérifier si le joueur a déjà voté.
-        boolean alreadyVoted = roomVotes.stream()
-                .anyMatch(v -> v.getPlayerId().equals(vote.getPlayerId()));
-
-        if (alreadyVoted) {
-            throw new RemoteException("Ce joueur a déjà voté.");
+        if (p == null) {
+            throw new RemoteException("Joueur introuvable.");
         }
 
-        // Enregistrer le vote.
-        roomVotes.add(vote);
+        String option = vote.getSelectedOption().trim();
 
-        // Attendre que tous les joueurs aient voté.
-        if (roomVotes.size() < room.getPlayers().size()) {
-            return gameState;
+        if (findOption(currentScenario(g), option) == null) {
+            throw new RemoteException("Option invalide.");
         }
 
-        // Compter les votes pour chaque option.
+        if (g.allowed != null && !g.allowed.contains(option)) {
+            throw new RemoteException("Égalité : choisissez parmi les options restantes.");
+        }
+
+        if (g.votes.containsKey(p.getPlayerId())) {
+            throw new RemoteException("Vous avez déjà voté pour ce round.");
+        }
+
+        heartbeat(g, p);
+        g.votes.put(p.getPlayerId(), option);
+
+        resolveIfComplete(g);
+
+        return snapshot(state);
+    }
+
+    // Tous les joueurs connectés ont-ils voté ? Si oui, on tranche.
+    private void resolveIfComplete(Game g) throws RemoteException {
+
+        GameStateDTO state = g.state;
+
+        if (state == null || state.isGameOver() || !isVotingPhase(state)) {
+            return;
+        }
+
+        boolean anyone = false;
+
+        for (PlayerDTO p : g.room.getPlayers()) {
+            if (p.isConnected()) {
+                anyone = true;
+                if (!g.votes.containsKey(p.getPlayerId())) {
+                    return; // il manque encore un vote
+                }
+            }
+        }
+
+        if (!anyone || g.votes.isEmpty()) {
+            return;
+        }
+
+        // Compter les voix.
+        Scenario scenario = currentScenario(g);
         Map<String, Integer> counts = new HashMap<>();
 
-        for (VoteDTO v : roomVotes) {
-            counts.merge(v.getSelectedOption(), 1, Integer::sum);
+        for (String option : g.votes.values()) {
+            counts.merge(option, 1, Integer::sum);
         }
 
-        // Déterminer le nombre maximal de votes.
-        int maxVotes = counts.values().stream()
-                .max(Integer::compareTo)
-                .orElse(0);
+        int max = Collections.max(counts.values());
+        List<String> tied = new ArrayList<>();
 
-        // Identifier les options ayant obtenu le maximum de votes.
-        List<String> winners = counts.entrySet().stream()
-                .filter(e -> e.getValue() == maxVotes)
-                .map(Map.Entry::getKey)
-                .toList();
-
-        // Vérifier si une seule option est gagnante.
-        if (winners.size() == 1) {
-
-            // Appliquer les effets de la décision adoptée.
-            applyDecisionEffects(gameState, winners.get(0));
-
-            adoptedOptions.put(roomCode, winners.get(0));
-            gameState.setCurrentPhase("DECISION_ADOPTED");
-
-            advanceToNextRound(roomCode, gameState);
-            return gameState;
+        for (ScenarioOption o : scenario.getOptions()) {
+            Integer c = counts.get(o.getId());
+            if (c != null && c == max) {
+                tied.add(o.getId());
+            }
         }
 
-        // Récupérer le nombre de tentatives de vote.
-        int attempt = voteAttempts.getOrDefault(roomCode, 1);
-
-        // Premier ex aequo : organiser un deuxième vote.
-        if (attempt == 1) {
-
-            roomVotes.clear();
-            voteAttempts.put(roomCode, 2);
-            gameState.setCurrentPhase("REVOTE");
-
-            return gameState;
+        // Une seule option gagnante.
+        if (tied.size() == 1) {
+            adopt(g, tied.get(0), false);
+            return;
         }
 
-        // Deuxième ex aequo : rechercher le meilleur score individuel.
-        int highestScore = room.getPlayers().stream()
-                .mapToInt(PlayerDTO::getIndividualScore)
-                .max()
-                .orElse(0);
-
-        List<PlayerDTO> topPlayers = room.getPlayers().stream()
-                .filter(p -> p.getIndividualScore() == highestScore)
-                .toList();
-
-        // Un seul joueur possède le meilleur score.
-        // Son choix exprimé au deuxième vote est adopté.
-        if (topPlayers.size() == 1) {
-
-            String topPlayerId = topPlayers.get(0).getPlayerId();
-
-            String selectedOption = roomVotes.stream()
-                    .filter(v -> v.getPlayerId().equals(topPlayerId))
-                    .map(VoteDTO::getSelectedOption)
-                    .findFirst()
-                    .orElseThrow(() ->
-                            new RemoteException("Vote du meilleur joueur introuvable.")
-                    );
-
-            // Appliquer les effets de la décision adoptée.
-            applyDecisionEffects(gameState, selectedOption);
-
-            adoptedOptions.put(roomCode, selectedOption);
-            gameState.setCurrentPhase("DECISION_ADOPTED");
-
-            advanceToNextRound(roomCode, gameState);
-            return gameState;
+        // 1re égalité : nouveau vote entre les options à égalité.
+        if (g.attempt == 1) {
+            g.attempt = 2;
+            g.allowed = tied;
+            g.votes.clear();
+            g.tieSeq++;
+            state.setCurrentPhase(REVOTE);
+            return;
         }
 
-        // Plusieurs joueurs ont le même meilleur score.
-        // Une consultation est nécessaire pour trouver un accord.
-        gameState.setCurrentPhase("TIE_CONSULTATION");
+        // 2e égalité : la voix du Coordinateur tranche, sinon celle de l'hôte.
+        String chosen = null;
 
-        return gameState;
-    }
-
-    @Override
-    public GameStateDTO getGameState(String roomCode) throws RemoteException {
-
-        // Rechercher l'état de la partie.
-        GameStateDTO gameState = gameStates.get(roomCode);
-
-        // Vérifier si la partie possède un état enregistré.
-        if (gameState == null) {
-            throw new RemoteException("État de la partie introuvable.");
-        }
-
-        // Vérifier si le scénario actuel existe.
-        Scenario scenario = scenarioManager.getScenario(gameState.getScenarioId());
-
-        if (scenario == null) {
-            throw new RemoteException("Scénario actuel introuvable.");
-        }
-
-        // Retourner l'état actuel de la partie.
-        return gameState;
-    }
-
-    @Override
-    public GameResultDTO getGameResults(String roomCode) throws RemoteException {
-
-        // Récupérer l'état de la partie.
-        GameStateDTO gameState = gameStates.get(roomCode);
-
-        if (gameState == null) {
-            throw new RemoteException("État de la partie introuvable.");
-        }
-
-        // Vérifier que la partie est terminée.
-        if (!gameState.isGameOver()) {
-            throw new RemoteException("La partie n'est pas encore terminée.");
-        }
-
-        // Récupérer les trois indicateurs.
-        Map<IndicatorType, Integer> indicators = gameState.getIndicators();
-
-        int security = indicators.get(IndicatorType.SECURITY);
-        int availability = indicators.get(IndicatorType.AVAILABILITY);
-        int trust = indicators.get(IndicatorType.TRUST);
-
-        // Calculer le score collectif moyen.
-        int finalScore = (security + availability + trust) / 3;
-
-        // Vérifier les conditions de réussite.
-        boolean success = finalScore >= 60
-                && security >= 30
-                && availability >= 30
-                && trust >= 30;
-
-        // Créer le résultat final de l'équipe.
-        return new GameResultDTO(
-                roomCode,
-                null,
-                finalScore,
-                3,
-                success
-        );
-    }
-
-    @Override
-    public boolean leaveRoom(String roomCode, String playerId) throws RemoteException {
-
-        // Rechercher la salle concernée.
-        RoomDTO room = rooms.get(roomCode);
-
-        // Vérifier que la salle existe.
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
-        }
-
-        // Rechercher le joueur dans la salle.
-        PlayerDTO playerToRemove = null;
-
-        for (PlayerDTO player : room.getPlayers()) {
-            if (player.getPlayerId().equals(playerId)) {
-                playerToRemove = player;
+        for (PlayerDTO p : g.room.getPlayers()) {
+            List<PlayerRole> r = g.roles.get(p.getPlayerId());
+            String v = g.votes.get(p.getPlayerId());
+            if (r != null && r.contains(PlayerRole.COORDINATEUR) && v != null && tied.contains(v)) {
+                chosen = v;
                 break;
             }
         }
 
-        // Vérifier que le joueur appartient à la salle.
-        if (playerToRemove == null) {
-            throw new RemoteException("Joueur introuvable dans cette salle.");
-        }
-
-        // Retirer le joueur de la salle.
-        room.getPlayers().remove(playerToRemove);
-
-        // Supprimer toutes les données si la salle est vide.
-        if (room.getPlayers().isEmpty()) {
-            rooms.remove(roomCode);
-            gameStates.remove(roomCode);
-            votes.remove(roomCode);
-            voteAttempts.remove(roomCode);
-            tieConsultationVotes.remove(roomCode);
-            adoptedOptions.remove(roomCode);
-
-            return true;
-        }
-
-        // Transférer le rôle d'hôte si l'hôte quitte la salle.
-        if (playerId.equals(room.getHostPlayerId())) {
-            room.setHostPlayerId(room.getPlayers().get(0).getPlayerId());
-        }
-
-        // Confirmer que le joueur a quitté la salle.
-        return true;
-    }
-
-    @Override
-    public PlayerDTO reconnectPlayer(String roomCode, String playerId) throws RemoteException {
-
-        // Rechercher la salle concernée.
-        RoomDTO room = rooms.get(roomCode);
-
-        // Vérifier que la salle existe.
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
-        }
-
-        // Vérifier que l'identifiant du joueur est valide.
-        if (playerId == null || playerId.trim().isEmpty()) {
-            throw new RemoteException("Identifiant du joueur invalide.");
-        }
-
-        // Rechercher le joueur dans la salle.
-        for (PlayerDTO player : room.getPlayers()) {
-
-            if (player.getPlayerId().equals(playerId)) {
-
-                // Réactiver la connexion du joueur.
-                player.setConnected(true);
-
-                // Retourner les informations du joueur reconnecté.
-                return player;
+        if (chosen == null) {
+            String hostVote = g.votes.get(g.room.getHostPlayerId());
+            if (hostVote != null && tied.contains(hostVote)) {
+                chosen = hostVote;
             }
         }
 
-        // Signaler que le joueur n'appartient pas à cette salle.
-        throw new RemoteException("Joueur introuvable dans cette salle.");
+        adopt(g, chosen != null ? chosen : tied.get(0), true);
     }
 
-    @Override
-    public GameStateDTO submitTieConsultation(
-            String roomCode,
-            String playerId,
-            String selectedOption
-    ) throws RemoteException {
+    // Applique la décision, calcule les scores et passe au round suivant.
+    private void adopt(Game g, String optionId, boolean tieBreak) throws RemoteException {
 
-        // Vérifier que la salle existe.
-        RoomDTO room = rooms.get(roomCode);
+        GameStateDTO state = g.state;
+        int round = state.getRoundNumber();
+        ScenarioOption option = findOption(currentScenario(g), optionId);
 
-        if (room == null) {
-            throw new RemoteException("Salle introuvable.");
+        if (option == null) {
+            throw new RemoteException("Solution inconnue pour ce scénario.");
         }
 
-        // Vérifier que la consultation est en cours.
-        GameStateDTO gameState = gameStates.get(roomCode);
+        int dSecurity = option.getSecurityEffect();
+        int dAvailability = option.getAvailabilityEffect();
+        int dTrust = option.getTrustEffect();
 
-        if (gameState == null
-                || !"TIE_CONSULTATION".equals(gameState.getCurrentPhase())) {
-            throw new RemoteException("Aucune consultation n'est en cours.");
+        // Capacité du Communicateur : un impact négatif sur la confiance est réduit de moitié.
+        if (g.protectTrust && dTrust < 0) {
+            dTrust = (int) Math.ceil(dTrust / 2.0);
         }
 
-        // Vérifier que la partie n'est pas terminée.
-        if (gameState.isGameOver()) {
-            throw new RemoteException("La partie est déjà terminée.");
+        Map<IndicatorType, Integer> ind = state.getIndicators();
+        ind.put(IndicatorType.SECURITY, clamp(ind.get(IndicatorType.SECURITY) + dSecurity));
+        ind.put(IndicatorType.AVAILABILITY, clamp(ind.get(IndicatorType.AVAILABILITY) + dAvailability));
+        ind.put(IndicatorType.TRUST, clamp(ind.get(IndicatorType.TRUST) + dTrust));
+
+        // Scores individuels : +10 vote, +10 capacité, +5 chat, +5 vote adopté.
+        for (PlayerDTO p : g.room.getPlayers()) {
+            String id = p.getPlayerId();
+            String v = g.votes.get(id);
+
+            if (v == null) {
+                continue;
+            }
+
+            int points = 10
+                    + (g.capacityUsed.contains(id) ? 10 : 0)
+                    + (g.chatted.contains(id) ? 5 : 0)
+                    + (v.equals(optionId) ? 5 : 0);
+
+            p.setIndividualScore(p.getIndividualScore() + points);
         }
 
-        // Vérifier la validité de l'option.
-        if (selectedOption == null || selectedOption.trim().isEmpty()) {
-            throw new RemoteException("Option invalide.");
-        }
+        PlayerViewDTO.Outcome outcome = new PlayerViewDTO.Outcome();
+        outcome.round = round;
+        outcome.optionId = optionId;
+        outcome.label = option.getLabel();
+        outcome.delta = new LinkedHashMap<>();
+        outcome.delta.put("security", dSecurity);
+        outcome.delta.put("availability", dAvailability);
+        outcome.delta.put("trust", dTrust);
+        outcome.tieBreak = tieBreak;
+        g.outcomes.add(outcome);
 
-        // Rechercher le joueur.
-        PlayerDTO player = room.getPlayers().stream()
-                .filter(p -> p.getPlayerId().equals(playerId))
-                .findFirst()
-                .orElseThrow(() -> new RemoteException("Joueur introuvable."));
-
-        // Identifier les joueurs ayant le meilleur score individuel.
-        int highestScore = room.getPlayers().stream()
-                .mapToInt(PlayerDTO::getIndividualScore)
-                .max()
-                .orElse(0);
-
-        List<PlayerDTO> topPlayers = room.getPlayers().stream()
-                .filter(p -> p.getIndividualScore() == highestScore)
-                .toList();
-
-        // Vérifier que le joueur peut participer à la consultation.
-        boolean isTopPlayer = topPlayers.stream()
-                .anyMatch(p -> p.getPlayerId().equals(playerId));
-
-        if (!isTopPlayer) {
-            throw new RemoteException(
-                    "Seuls les joueurs ayant le meilleur score peuvent participer."
-            );
-        }
-
-        // Enregistrer le choix du joueur.
-        Map<String, String> consultationVotes =
-                tieConsultationVotes.computeIfAbsent(
-                        roomCode, key -> new HashMap<>()
-                );
-
-        consultationVotes.put(playerId, selectedOption.trim());
-
-        // Attendre le choix de tous les meilleurs joueurs.
-        if (consultationVotes.size() < topPlayers.size()) {
-            return gameState;
-        }
-
-        // Vérifier que tous les joueurs sont d'accord.
-        boolean consensus = consultationVotes.values().stream()
-                .distinct()
-                .count() == 1;
-
-        // En cas de désaccord, recommencer la consultation.
-        if (!consensus) {
-            consultationVotes.clear();
-            return gameState;
-        }
-
-        // Adopter la décision commune.
-        String adoptedOption = consultationVotes.values()
-                .iterator()
-                .next();
-
-        // Appliquer les effets de la décision commune.
-        applyDecisionEffects(gameState, adoptedOption);
-
-        adoptedOptions.put(roomCode, adoptedOption);
-
-        // Terminer la consultation.
-        tieConsultationVotes.remove(roomCode);
-        gameState.setCurrentPhase("DECISION_ADOPTED");
-
-        // Passer au round suivant.
-        advanceToNextRound(roomCode, gameState);
-
-        return gameState;
-    }
-
-    // Préparer le système de vote pour le round suivant.
-    private void resetVoting(String roomCode) {
-
-        // Réinitialiser les tentatives de vote.
-        voteAttempts.put(roomCode, 1);
-
-        // Vider les anciens votes.
-        votes.put(roomCode, new ArrayList<>());
-
-        // Supprimer l'ancienne solution adoptée.
-        adoptedOptions.remove(roomCode);
-
-        // Supprimer les anciennes données de consultation.
-        tieConsultationVotes.remove(roomCode);
-    }
-
-
-    // Passer au round suivant après l'adoption d'une décision.
-    private void advanceToNextRound(String roomCode, GameStateDTO gameState)
-            throws RemoteException {
-
-        int currentRound = gameState.getRoundNumber();
-
-        // Vérifier si les trois rounds sont terminés.
-        if (currentRound >= 3) {
-            gameState.setGameOver(true);
-            gameState.setCurrentPhase("FINISHED");
+        if (round >= 3) {
+            state.setGameOver(true);
+            state.setCurrentPhase("FINISHED");
             return;
         }
 
-        // Calculer le numéro du round suivant.
-        int nextRound = currentRound + 1;
-        gameState.setRoundNumber(nextRound);
-
-        // Récupérer le scénario correspondant au nouveau round.
-        Scenario scenario = scenarioManager.getScenarioForRound(nextRound);
+        int next = round + 1;
+        Scenario scenario = scenarioManager.getScenarioForRound(next);
 
         if (scenario == null) {
             throw new RemoteException("Scénario du round suivant introuvable.");
         }
 
-        // Mettre à jour l'identifiant du scénario.
-        gameState.setScenarioId(scenario.getId());
-
-        // Préparer la nouvelle phase de vote.
-        gameState.setCurrentPhase("VOTING");
-
-        // Réinitialiser le système de vote.
-        resetVoting(roomCode);
+        state.setRoundNumber(next);
+        state.setScenarioId(scenario.getId());
+        state.setCurrentPhase(VOTING);
+        resetRound(g);
     }
 
+    // Remet à zéro tout ce qui dépend du round.
+    private void resetRound(Game g) {
+        g.votes.clear();
+        g.attempt = 1;
+        g.allowed = null;
+        g.capacityUsed.clear();
+        g.chatted.clear();
+        g.protectTrust = false;
+    }
 
-    // Appliquer les effets d'une décision sur les indicateurs du jeu.
-    private void applyDecisionEffects(GameStateDTO gameState, String selectedOption)
-            throws RemoteException {
+    // =====================================================================
+    // Capacités et chat
+    // =====================================================================
 
-        // Récupérer le scénario correspondant au round actuel.
-        Scenario scenario = scenarioManager.getScenarioForRound(
-                gameState.getRoundNumber()
-        );
+    @Override
+    public synchronized CapacityResultDTO useCapacity(String roomCode, String playerId) throws RemoteException {
 
-        // Vérifier que le scénario existe.
-        if (scenario == null) {
-            throw new RemoteException("Scénario introuvable pour ce round.");
+        Game g = need(roomCode);
+        sweep(g);
+        PlayerDTO p = findPlayer(g, playerId);
+
+        if (p == null) {
+            throw new RemoteException("Joueur introuvable dans cette salle.");
         }
 
-        // Rechercher la solution choisie par les joueurs.
-        ScenarioOption selected = null;
+        GameStateDTO state = g.state;
 
-        for (ScenarioOption option : scenario.getOptions()) {
+        if (state == null || state.isGameOver() || !isVotingPhase(state)) {
+            throw new RemoteException("La partie n'est pas en cours.");
+        }
 
-            if (option.getId().equals(selectedOption)) {
-                selected = option;
+        if (g.capacityUsed.contains(playerId)) {
+            throw new RemoteException("Capacité déjà utilisée pour ce round.");
+        }
+
+        List<PlayerRole> mine = g.roles.get(playerId);
+        PlayerRole role = (mine == null || mine.isEmpty()) ? null : mine.get(0);
+
+        if (role == null) {
+            throw new RemoteException("Aucun rôle attribué.");
+        }
+
+        String message;
+        boolean reset = false;
+
+        switch (role) {
+            case COORDINATEUR:
+                if (g.votes.isEmpty()) {
+                    throw new RemoteException("Aucun vote à annuler pour le moment.");
+                }
+                g.votes.clear();
+                reset = true;
+                message = "Nouveau vote demandé : tous les votes de ce round sont annulés.";
                 break;
+
+            case COMMUNICATEUR:
+                g.protectTrust = true;
+                message = "Votre communication limitera l'impact négatif sur la confiance.";
+                break;
+
+            default:
+                message = RoleContent.hint(state.getScenarioId(), role);
+                if (message == null) {
+                    message = "Aucune information supplémentaire.";
+                }
+        }
+
+        g.capacityUsed.add(playerId);
+        heartbeat(g, p);
+
+        return new CapacityResultDTO(message, reset);
+    }
+
+    @Override
+    public synchronized void recordChatMessage(String roomCode, String pseudo) throws RemoteException {
+
+        Game g = games.get(normalize(roomCode));
+
+        if (g == null || g.state == null || g.state.isGameOver() || pseudo == null) {
+            return;
+        }
+
+        for (PlayerDTO p : g.room.getPlayers()) {
+            if (p.getPseudo().equalsIgnoreCase(pseudo.trim())) {
+                g.chatted.add(p.getPlayerId());
+                return;
+            }
+        }
+    }
+
+    // =====================================================================
+    // Consultation de l'état
+    // =====================================================================
+
+    @Override
+    public synchronized GameStateDTO getGameState(String roomCode) throws RemoteException {
+
+        Game g = need(roomCode);
+
+        if (g.state == null) {
+            throw new RemoteException("État de la partie introuvable.");
+        }
+
+        return snapshot(g.state);
+    }
+
+    @Override
+    public synchronized PlayerViewDTO getPlayerView(String roomCode, String playerId) throws RemoteException {
+
+        Game g = need(roomCode);
+        PlayerDTO me = findPlayer(g, playerId);
+
+        if (me == null) {
+            throw new RemoteException("Joueur introuvable dans cette salle.");
+        }
+
+        heartbeat(g, me);
+        sweep(g);
+
+        GameStateDTO state = g.state;
+        PlayerViewDTO v = new PlayerViewDTO();
+
+        v.code = g.room.getRoomCode();
+        v.isSpectator = false;
+        v.status = state == null ? "WAITING" : (state.isGameOver() ? "FINISHED" : "RUNNING");
+        v.round = state == null ? 1 : Math.max(1, Math.min(3, state.getRoundNumber()));
+
+        Scenario scenario = scenarioManager.getScenarioForRound(v.round);
+
+        v.scenario = new PlayerViewDTO.TextBlock();
+        v.scenario.title = scenario == null ? "" : scenario.getTitle();
+        v.scenario.text = scenario == null ? "" : scenario.getDescription();
+        v.roundName = roundName(scenario);
+
+        v.options = new ArrayList<>();
+        if (scenario != null) {
+            for (ScenarioOption o : scenario.getOptions()) {
+                PlayerViewDTO.OptionView ov = new PlayerViewDTO.OptionView();
+                ov.id = o.getId();
+                ov.label = o.getLabel();
+                ov.desc = o.getLabel().equals(o.getDescription()) ? "" : o.getDescription();
+                v.options.add(ov);
             }
         }
 
-        // Vérifier que la solution appartient au scénario actuel.
-        if (selected == null) {
-            throw new RemoteException("Solution inconnue pour ce scénario.");
+        v.allowed = g.allowed == null ? null : new ArrayList<>(g.allowed);
+
+        // Rôle et informations privées : uniquement celles de CE joueur.
+        List<PlayerRole> mine = g.roles.get(playerId);
+        StringBuilder roleNames = new StringBuilder();
+        StringBuilder infos = new StringBuilder();
+
+        if (mine != null && scenario != null) {
+            for (PlayerRole r : mine) {
+                if (roleNames.length() > 0) {
+                    roleNames.append(" + ");
+                    infos.append(' ');
+                }
+                roleNames.append(RoleContent.display(r));
+                infos.append(RoleContent.info(scenario.getId(), r));
+            }
         }
 
-        // Récupérer les indicateurs actuels.
-        Map<IndicatorType, Integer> indicators = gameState.getIndicators();
+        v.myRole = roleNames.toString();
+        v.privateInfo = infos.toString();
 
-        // Mettre à jour la sécurité.
-        indicators.put(
-                IndicatorType.SECURITY,
-                clamp(indicators.get(IndicatorType.SECURITY)
-                        + selected.getSecurityEffect())
-        );
+        v.capacity = new PlayerViewDTO.Capacity();
+        v.capacity.name = (mine == null || mine.isEmpty()) ? "" : RoleContent.capacityName(mine.get(0));
+        v.capacity.used = g.capacityUsed.contains(playerId);
 
-        // Mettre à jour la disponibilité.
-        indicators.put(
-                IndicatorType.AVAILABILITY,
-                clamp(indicators.get(IndicatorType.AVAILABILITY)
-                        + selected.getAvailabilityEffect())
-        );
+        v.indicators = indicatorMap(state);
+        v.myVote = g.votes.get(playerId);
+        v.outcomeSeq = g.outcomes.size();
+        v.tieSeq = g.tieSeq;
+        v.lastOutcome = g.outcomes.isEmpty() ? null : g.outcomes.get(g.outcomes.size() - 1);
 
-        // Mettre à jour la confiance.
-        indicators.put(
-                IndicatorType.TRUST,
-                clamp(indicators.get(IndicatorType.TRUST)
-                        + selected.getTrustEffect())
-        );
+        v.players = new ArrayList<>();
+        for (PlayerDTO p : g.room.getPlayers()) {
+            PlayerViewDTO.PlayerRow row = new PlayerViewDTO.PlayerRow();
+            row.pseudo = p.getPseudo();
+            row.voted = g.votes.containsKey(p.getPlayerId());
+            row.connected = p.isConnected();
+            row.me = p.getPlayerId().equals(playerId);
+            v.players.add(row);
+        }
+
+        return v;
     }
 
-    // Limiter la valeur d'un indicateur entre 0 et 100.
-    private int clamp(int value) {
-        return Math.max(0, Math.min(100, value));
-    }
-    // Récupérer les détails d'un scénario à partir de son identifiant.
+    // =====================================================================
+    // Résultats
+    // =====================================================================
+
     @Override
-    public Scenario getScenario(String scenarioId) throws RemoteException {
+    public synchronized GameResultDTO getGameResults(String roomCode) throws RemoteException {
+
+        Game g = needFinished(roomCode);
+        Map<IndicatorType, Integer> ind = g.state.getIndicators();
+        int collective = collective(ind);
+
+        return new GameResultDTO(
+                roomCode,
+                bestPlayer(g) == null ? null : bestPlayer(g).getPlayerId(),
+                collective,
+                3,
+                isWin(collective, ind)
+        );
+    }
+
+    @Override
+    public synchronized FinalReportDTO getFinalReport(String roomCode) throws RemoteException {
+
+        Game g = needFinished(roomCode);
+        Map<IndicatorType, Integer> ind = g.state.getIndicators();
+        int collective = collective(ind);
+
+        FinalReportDTO r = new FinalReportDTO();
+        r.collective = collective;
+        r.win = isWin(collective, ind);
+        r.indicators = indicatorMap(g.state);
+
+        List<PlayerDTO> sorted = new ArrayList<>(g.room.getPlayers());
+        sorted.sort((a, b) -> Integer.compare(b.getIndividualScore(), a.getIndividualScore()));
+
+        r.ranking = new ArrayList<>();
+        for (PlayerDTO p : sorted) {
+            r.ranking.add(new FinalReportDTO.RankRow(p.getPseudo(), p.getIndividualScore()));
+        }
+
+        r.best = r.ranking.isEmpty() ? "" : r.ranking.get(0).pseudo;
+
+        r.debrief = new FinalReportDTO.Debrief();
+        r.debrief.good = RoleContent.DEBRIEF_GOOD;
+        r.debrief.bad = RoleContent.DEBRIEF_BAD;
+        r.debrief.remember = RoleContent.DEBRIEF_REMEMBER;
+
+        return r;
+    }
+
+    @Override
+    public synchronized Scenario getScenario(String scenarioId) throws RemoteException {
 
         Scenario scenario = scenarioManager.getScenario(scenarioId);
 
@@ -703,4 +711,277 @@ public class GameServiceImpl extends UnicastRemoteObject implements GameServiceR
         return scenario;
     }
 
+    /**
+     * Ancienne consultation après égalité : remplacée par la règle du cahier des
+     * charges (voix du Coordinateur, sinon de l'hôte). La phase TIE_CONSULTATION
+     * n'existe plus : cette méthode est conservée pour compatibilité de l'interface.
+     */
+    @Override
+    public synchronized GameStateDTO submitTieConsultation(
+            String roomCode, String playerId, String selectedOption) throws RemoteException {
+        need(roomCode);
+        throw new RemoteException("Aucune consultation n'est en cours.");
+    }
+
+    // =====================================================================
+    // Déconnexions : signe de vie, transfert de l'hôte
+    // =====================================================================
+
+    private void heartbeat(Game g, PlayerDTO p) {
+        p.setConnected(true);
+        g.lastSeen.put(p.getPlayerId(), now());
+        g.emptySince = 0;
+    }
+
+    private synchronized void sweepAll() {
+        try {
+            for (Game g : new ArrayList<>(games.values())) {
+                sweep(g);
+            }
+        } catch (Exception e) {
+            System.err.println("Erreur de surveillance des joueurs : " + e.getMessage());
+        }
+    }
+
+    // Marque déconnectés les joueurs sans signe de vie, et supprime les salles abandonnées.
+    private void sweep(Game g) {
+
+        long t = now();
+
+        for (PlayerDTO p : new ArrayList<>(g.room.getPlayers())) {
+            long seen = g.lastSeen.getOrDefault(p.getPlayerId(), t);
+
+            if (p.isConnected() && t - seen > INACTIVITY_MS) {
+                dropPlayer(g, p);
+            }
+        }
+
+        if (!games.containsKey(g.room.getRoomCode())) {
+            return; // salle supprimée par dropPlayer
+        }
+
+        boolean anyConnected = false;
+        for (PlayerDTO p : g.room.getPlayers()) {
+            anyConnected |= p.isConnected();
+        }
+
+        if (anyConnected) {
+            g.emptySince = 0;
+        } else if (g.emptySince == 0) {
+            g.emptySince = t;
+        } else if (t - g.emptySince > ABANDONED_MS) {
+            games.remove(g.room.getRoomCode());
+        }
+    }
+
+    // Avant le lancement : on retire le joueur. Pendant la partie : on le marque
+    // déconnecté et on garde son rôle et son score (reconnexion possible).
+    private void dropPlayer(Game g, PlayerDTO p) {
+
+        if (!g.room.isStarted()) {
+            g.room.getPlayers().remove(p);
+            g.lastSeen.remove(p.getPlayerId());
+
+            if (g.room.getPlayers().isEmpty()) {
+                games.remove(g.room.getRoomCode());
+                return;
+            }
+        } else {
+            p.setConnected(false);
+        }
+
+        transferHostIfNeeded(g);
+
+        try {
+            resolveIfComplete(g);
+        } catch (RemoteException e) {
+            System.err.println("Erreur de résolution : " + e.getMessage());
+        }
+    }
+
+    // Si l'hôte est parti : un seul nouvel hôte parmi les joueurs connectés.
+    private void transferHostIfNeeded(Game g) {
+
+        PlayerDTO host = findPlayer(g, g.room.getHostPlayerId());
+
+        if (host != null && host.isConnected()) {
+            return;
+        }
+
+        for (PlayerDTO p : g.room.getPlayers()) {
+            if (p.isConnected()) {
+                g.room.setHostPlayerId(p.getPlayerId());
+                return;
+            }
+        }
+    }
+
+    // =====================================================================
+    // Utilitaires
+    // =====================================================================
+
+    private long now() {
+        return System.currentTimeMillis();
+    }
+
+    private String normalize(String code) {
+        return code == null ? "" : code.trim().toUpperCase();
+    }
+
+    private Game need(String roomCode) throws RemoteException {
+        Game g = games.get(normalize(roomCode));
+
+        if (g == null) {
+            throw new RemoteException("Salle introuvable.");
+        }
+
+        return g;
+    }
+
+    private Game needFinished(String roomCode) throws RemoteException {
+        Game g = need(roomCode);
+
+        if (g.state == null) {
+            throw new RemoteException("État de la partie introuvable.");
+        }
+
+        if (!g.state.isGameOver()) {
+            throw new RemoteException("La partie n'est pas encore terminée.");
+        }
+
+        return g;
+    }
+
+    private void checkPlayer(PlayerDTO p) throws RemoteException {
+
+        if (p == null || p.getPlayerId() == null || p.getPlayerId().trim().isEmpty()) {
+            throw new RemoteException("Informations du joueur invalides.");
+        }
+
+        if (p.getPseudo() == null || !PSEUDO.matcher(p.getPseudo().trim()).matches()) {
+            throw new RemoteException(
+                    "Pseudo invalide : 2 à 20 caractères (lettres, chiffres, - et _).");
+        }
+    }
+
+    private PlayerDTO findPlayer(Game g, String playerId) {
+
+        if (playerId == null) {
+            return null;
+        }
+
+        for (PlayerDTO p : g.room.getPlayers()) {
+            if (p.getPlayerId().equals(playerId)) {
+                return p;
+            }
+        }
+
+        return null;
+    }
+
+    private boolean isVotingPhase(GameStateDTO s) {
+        return VOTING.equals(s.getCurrentPhase()) || REVOTE.equals(s.getCurrentPhase());
+    }
+
+    private Scenario currentScenario(Game g) throws RemoteException {
+        Scenario s = scenarioManager.getScenario(g.state.getScenarioId());
+
+        if (s == null) {
+            throw new RemoteException("Scénario actuel introuvable.");
+        }
+
+        return s;
+    }
+
+    private ScenarioOption findOption(Scenario scenario, String optionId) {
+
+        for (ScenarioOption o : scenario.getOptions()) {
+            if (o.getId().equals(optionId)) {
+                return o;
+            }
+        }
+
+        return null;
+    }
+
+    private String roundName(Scenario scenario) {
+
+        if (scenario == null) {
+            return "";
+        }
+
+        switch (scenario.getPhase()) {
+            case "IDENTIFICATION": return "Identification";
+            case "INTERVENTION": return "Intervention";
+            case "RECUPERATION": return "Récupération";
+            default: return scenario.getPhase();
+        }
+    }
+
+    private Map<String, Integer> indicatorMap(GameStateDTO state) {
+
+        Map<String, Integer> m = new LinkedHashMap<>();
+        Map<IndicatorType, Integer> ind = state == null ? null : state.getIndicators();
+
+        m.put("security", ind == null ? 50 : ind.get(IndicatorType.SECURITY));
+        m.put("availability", ind == null ? 50 : ind.get(IndicatorType.AVAILABILITY));
+        m.put("trust", ind == null ? 50 : ind.get(IndicatorType.TRUST));
+
+        return m;
+    }
+
+    private int collective(Map<IndicatorType, Integer> ind) {
+        return (int) Math.round((ind.get(IndicatorType.SECURITY)
+                + ind.get(IndicatorType.AVAILABILITY)
+                + ind.get(IndicatorType.TRUST)) / 3.0);
+    }
+
+    // Victoire : score collectif >= 60 et aucun indicateur sous 30.
+    private boolean isWin(int collective, Map<IndicatorType, Integer> ind) {
+        return collective >= 60
+                && ind.get(IndicatorType.SECURITY) >= 30
+                && ind.get(IndicatorType.AVAILABILITY) >= 30
+                && ind.get(IndicatorType.TRUST) >= 30;
+    }
+
+    private PlayerDTO bestPlayer(Game g) {
+        PlayerDTO best = null;
+
+        for (PlayerDTO p : g.room.getPlayers()) {
+            if (best == null || p.getIndividualScore() > best.getIndividualScore()) {
+                best = p;
+            }
+        }
+
+        return best;
+    }
+
+    private int clamp(int value) {
+        return Math.max(0, Math.min(100, value));
+    }
+
+    // Copies envoyées au client : on ne sérialise jamais l'objet vivant
+    // pendant qu'un autre thread peut le modifier.
+    private PlayerDTO copy(PlayerDTO p) {
+        return new PlayerDTO(p.getPlayerId(), p.getPseudo(), p.getRole(),
+                p.getIndividualScore(), p.isConnected());
+    }
+
+    private RoomDTO snapshot(RoomDTO room) {
+        List<PlayerDTO> players = new ArrayList<>();
+
+        for (PlayerDTO p : room.getPlayers()) {
+            players.add(copy(p));
+        }
+
+        return new RoomDTO(room.getRoomCode(), room.getHostPlayerId(), players, room.isStarted());
+    }
+
+    private GameStateDTO snapshot(GameStateDTO s) {
+        GameStateDTO c = new GameStateDTO(s.getRoomCode(), s.getRoundNumber(),
+                s.getCurrentPhase(), s.getRemainingTime(), s.isGameOver());
+        c.setScenarioId(s.getScenarioId());
+        c.setIndicators(s.getIndicators());
+        return c;
+    }
 }

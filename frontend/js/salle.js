@@ -187,6 +187,13 @@
       const r = await API.getRoom(code);
       render(r);
     } catch (e) {
+      // Salle supprimée ou joueur retiré (inactif) : retour à l'accueil.
+      if (/introuvable|inconnu/i.test(e.message)) {
+        store.del('playerId');
+        store.del('code');
+        window.location.href = 'index.html';
+        return;
+      }
       CC.toast(e.message);
     }
   }

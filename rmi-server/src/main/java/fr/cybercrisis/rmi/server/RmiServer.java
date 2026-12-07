@@ -11,9 +11,8 @@ public class RmiServer {
 
         // Test sur une seule machine : évite les problèmes d'adresse (VPN, Wi-Fi...).
         // Pour un test entre deux machines : -Djava.rmi.server.hostname=IP_DE_CETTE_MACHINE
-        if (System.getProperty("java.rmi.server.hostname") == null) {
-            System.setProperty("java.rmi.server.hostname", "localhost");
-        }
+        String rmiHost = System.getenv().getOrDefault("RMI_HOST", "localhost");
+        System.setProperty("java.rmi.server.hostname", rmiHost);
 
         try {
             // Créer le registre RMI sur le port 1099.

@@ -65,7 +65,7 @@ public class GameServiceImpl extends UnicastRemoteObject implements GameServiceR
     private final SecureRandom random = new SecureRandom();
 
     public GameServiceImpl() throws RemoteException {
-        super();
+        super(1100);
 
         // Vérifie régulièrement qui a disparu (onglet fermé, réseau coupé...).
         ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(r -> {

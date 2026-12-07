@@ -1,0 +1,35 @@
+
+# ==========================================
+# Stage 1 : Build avec Maven et Java 21
+# ==========================================
+FROM maven:3.9-eclipse-temurin-21 AS build
+
+WORKDIR /workspace
+
+COPY . .
+
+# Construire et installer les modules necessaires
+RUN mvn -pl web-server -am clean install -DskipTests
+
+# Copier les dependances runtime (RMI, Shared, Gson...)
+RUN mvn -f web-server/pom.xml dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/dependency
+
+# ==========================================
+# Stage 2 : Image d'execution
+# ==========================================
+FROM eclipse-temurin:21-jre
+
+WORKDIR /app
+
+# Application Web
+COPY --from=build /workspace/web-server/target/web-server-1.0-SNAPSHOT.jar ./web-server.jar
+
+# Bibliotheques necessaires
+COPY --from=build /workspace/web-server/target/dependency ./dependency
+
+# Interface Frontend
+COPY --from=build /workspace/frontend ./frontend
+
+EXPOSE 8080
+
+CMD ["sh", "-c", "java -Dweb.port=${WEB_PORT:-8080} -Dtcp.host=${TCP_HOST:-tcp-server} -Dtcp.port=${TCP_PORT:-5000} -Drmi.host=${RMI_HOST:-rmi-server} -Drmi.port=${RMI_PORT:-1099} -Dfrontend.dir=/app/frontend -cp '/app/web-server.jar:/app/dependency/*' fr.cybercrisis.web.WebServer"]

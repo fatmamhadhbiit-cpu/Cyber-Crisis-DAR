@@ -1,0 +1,25 @@
+
+# ==========================================
+# Stage 1 : Build avec Maven et Java 21
+# ==========================================
+FROM maven:3.9-eclipse-temurin-21 AS build
+
+WORKDIR /workspace
+
+COPY . .
+
+RUN mvn -pl rmi-server -am clean package -DskipTests
+
+# ==========================================
+# Stage 2 : Image d'execution
+# ==========================================
+FROM eclipse-temurin:21-jre
+
+WORKDIR /app
+
+COPY --from=build /workspace/rmi-server/target/rmi-server-1.0-SNAPSHOT.jar ./rmi-server.jar
+COPY --from=build /workspace/shared/target/shared-1.0-SNAPSHOT.jar ./shared.jar
+
+EXPOSE 1099 1100
+
+CMD ["sh", "-c", "java -Djava.rmi.server.hostname=${RMI_HOST:-rmi-server} -cp /app/rmi-server.jar:/app/shared.jar fr.cybercrisis.rmi.server.RmiServer"]

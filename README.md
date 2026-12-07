@@ -50,3 +50,8 @@ Options : `-Dweb.port=`, `-Drmi.host=`, `-Dtcp.host=`, `-Dfrontend.dir=CHEMIN/fr
 - API REST : voir `frontend/README.md` (routes et formats JSON).
 - Chat TCP : lignes `JOIN|CODE|pseudo` puis `MSG|texte` ; le serveur Web le traduit en JSON pour le navigateur
   (`JOIN_CHAT`, `CHAT_MESSAGE`, `LEAVE_CHAT`, `USER_JOINED`, `USER_LEFT`, `CHAT_ERROR`).
+  ##  Vidéo de démonstration
+
+La vidéo de démonstration de notre application Cyber Crisis est disponible ici :
+
+[▶ Voir la démonstration de Cyber Crisis](https://github.com/fatmamhadhbiit-cpu/Cyber-Crisis-DAR/releases/tag/v1.0-demo)

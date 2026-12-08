@@ -55,8 +55,3 @@ Options : `-Dweb.port=`, `-Drmi.host=`, `-Dtcp.host=`, `-Dfrontend.dir=CHEMIN/fr
 La vidéo de démonstration de notre application Cyber Crisis est disponible ici :
 
 [▶ Voir la démonstration de Cyber Crisis](https://github.com/fatmamhadhbiit-cpu/Cyber-Crisis-DAR/releases/tag/v1.0-demo)
-## 🎥 Démonstration vidéo
-
-Une démonstration de notre application **Cyber Crisis** est disponible ici :
-
-[▶ Voir la vidéo de démonstration](https://github.com/fatmamhadhbiit-cpu/Cyber-Crisis-DAR/releases/tag/v1.0-demo-video)
